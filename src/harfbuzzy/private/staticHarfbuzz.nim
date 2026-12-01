@@ -1,6 +1,7 @@
 ## Compile-time support for the opt-in bundled HarfBuzz and FriBidi build.
 
 import std/[hashes, os]
+import ./bidi_config
 
 const
   harfbuzzVersion* = "14.2.0"
@@ -24,7 +25,7 @@ const
       getEnv("CFLAGS") & "\n" & getEnv("CXXFLAGS") & "\n" & getEnv("LDFLAGS") & "\n" &
       getEnv("CMAKE_GENERATOR") & "\n" & getEnv("CMAKE_GENERATOR_PLATFORM") & "\n" &
       getEnv("CMAKE_GENERATOR_TOOLSET") & "\n" & getEnv("SDKROOT") & "\n" &
-      getEnv("MACOSX_DEPLOYMENT_TARGET") & "\n" & $defined(harfbuzzyNoFribidi)
+      getEnv("MACOSX_DEPLOYMENT_TARGET") & "\n" & $(not bundleFriBidi)
   )
   harfbuzzBuildDir* = cacheDir / ("harfbuzz-" & harfbuzzVersion) / targetName / buildKey
   harfbuzzSourceDir* = harfbuzzBuildDir / "_deps" / "harfbuzz-src" / "src"
@@ -55,7 +56,7 @@ const
     quoteShell("-DHARFBUZZY_BUILD_DIR=" & harfbuzzBuildDir) & " " &
     quoteShell("-DHARFBUZZY_EXTRA_ARGS=" & harfbuzzyStaticCmakeArgs) & " " &
     quoteShell("-DHARFBUZZY_BUILD_JOBS=" & buildJobs) & " " &
-    (when defined(harfbuzzyNoFribidi): "-DHARFBUZZY_NO_FRIBIDI=ON " else: "") &
+    (when not bundleFriBidi: "-DHARFBUZZY_NO_FRIBIDI=ON " else: "") &
     (when defined(vcc): "-DHARFBUZZY_MSVC_RUNTIME=MultiThreaded " else: "") & "-P " &
     quoteShell(harfbuzzBuildScript)
 
@@ -77,7 +78,7 @@ static:
   runBuildCommand(buildCommand)
 
   if not fileExists(harfbuzzStaticLib) or not fileExists(harfbuzzSubsetStaticLib) or
-      (not defined(harfbuzzyNoFribidi) and not fileExists(fribidiStaticLib)):
+      (bundleFriBidi and not fileExists(fribidiStaticLib)):
     raise newException(
       IOError,
       "harfbuzzy's static native build did not produce its libraries:\n" &

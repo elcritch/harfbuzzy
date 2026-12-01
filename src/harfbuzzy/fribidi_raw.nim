@@ -1,8 +1,9 @@
 ## Minimal FriBidi bindings used by the paragraph shaping pipeline.
 
+import ./private/bidi_config
+
 const fribidiStatic =
-  (defined(harfbuzzyStatic) or defined(features.harfbuzzy.static)) and
-  not defined(harfbuzzyNoFribidi)
+  (defined(harfbuzzyStatic) or defined(features.harfbuzzy.static)) and bundleFriBidi
 
 when defined(macosx) or fribidiStatic:
   import std/os

@@ -182,6 +182,12 @@ atlas install
 
 Run `atlas install --features:harfnim` to enable the experimental backend.
 
+Run `atlas install --features:harfnimBidi` to keep native HarfBuzz shaping and
+use HarfNim for Unicode bidi analysis. Mixed-direction paragraphs default to
+`BidiMode.harfnim` in this build. The `paragraphUsesFriBidi` constant lets
+consumers conditionally load FriBidi. The `static` feature also omits the
+bundled FriBidi build when `harfnimBidi` is enabled.
+
 Run tests:
 
 ```sh
