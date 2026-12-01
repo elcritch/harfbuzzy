@@ -49,28 +49,38 @@ proc continuationValue(text: string, index: int): uint32 =
     raise newException(ValueError, "malformed UTF-8: invalid continuation byte")
   uint32(value and 0x3F'u8)
 
-proc addDecoded(decoded: var DecodedText, codepoint: uint32, byteStart, byteEnd: int) =
+proc decodeAscii(text: string, codepoints: var seq[Codepoint]): bool =
+  for ch in text:
+    if ord(ch) >= 128:
+      return false
+  codepoints = newSeqUninit[Codepoint](text.len)
+  for index, ch in text:
+    codepoints[index] = Codepoint(ch)
+  result = true
+
+proc addDecoded(decoded: var DecodedText, codepoint: uint32, byteStart: int) =
   if codepoint > 0x10FFFF'u32 or (codepoint >= 0xD800'u32 and codepoint <= 0xDFFF'u32):
     raise newException(ValueError, "malformed UTF-8: invalid Unicode scalar value")
   decoded.codepoints.add Codepoint(codepoint)
-  decoded.byteStarts.add byteStart
-  decoded.byteEnds.add byteEnd
+  decoded.byteOffsets.add byteStart
 
 proc decodeUtf8(text: string): DecodedText =
+  if decodeAscii(text, result.codepoints):
+    return
   var index = 0
   while index < text.len:
     let start = index
     let first = byteValue(text, index)
     if first < 0x80'u8:
       inc index
-      result.addDecoded(uint32(first), start, index)
+      result.addDecoded(uint32(first), start)
     elif (first and 0xE0'u8) == 0xC0'u8:
       if first < 0xC2'u8:
         raise newException(ValueError, "malformed UTF-8: overlong sequence")
       let codepoint =
         ((uint32(first and 0x1F'u8) shl 6) or continuationValue(text, index + 1))
       index += 2
-      result.addDecoded(codepoint, start, index)
+      result.addDecoded(codepoint, start)
     elif (first and 0xF0'u8) == 0xE0'u8:
       let second = continuationValue(text, index + 1)
       let codepoint = (
@@ -80,7 +90,7 @@ proc decodeUtf8(text: string): DecodedText =
       if codepoint < 0x800'u32:
         raise newException(ValueError, "malformed UTF-8: overlong sequence")
       index += 3
-      result.addDecoded(codepoint, start, index)
+      result.addDecoded(codepoint, start)
     elif (first and 0xF8'u8) == 0xF0'u8:
       let codepoint = (
         (uint32(first and 0x07'u8) shl 18) or (
@@ -91,9 +101,23 @@ proc decodeUtf8(text: string): DecodedText =
       if codepoint < 0x10000'u32:
         raise newException(ValueError, "malformed UTF-8: overlong sequence")
       index += 4
-      result.addDecoded(codepoint, start, index)
+      result.addDecoded(codepoint, start)
     else:
       raise newException(ValueError, "malformed UTF-8: invalid leading byte")
+
+  result.byteOffsets.add text.len
+
+func byteStart(decoded: DecodedText, index: int): int {.inline.} =
+  if decoded.byteOffsets.len == 0:
+    index
+  else:
+    decoded.byteOffsets[index]
+
+func byteEnd(decoded: DecodedText, index: int): int {.inline.} =
+  if decoded.byteOffsets.len == 0:
+    index + 1
+  else:
+    decoded.byteOffsets[index + 1]
 
 func levelValue*(level: BidiLevel): int =
   int(uint8(level))
@@ -135,25 +159,17 @@ proc analyzeBidi(decoded: DecodedText, options: ParagraphOptions): BidiAnalysis 
     raise newException(
       ValueError, "single-direction paragraphs require an explicit direction"
     )
+  result.baseDirection =
+    if options.baseDirection == ParagraphDirection.rtl: Direction.rtl else: Direction.ltr
   if decoded.codepoints.len == 0:
-    result.baseDirection =
-      if options.baseDirection == ParagraphDirection.rtl:
-        Direction.rtl
-      else:
-        Direction.ltr
     return
 
-  var levels: seq[BidiLevel]
+  var levels: seq[EmbeddingLevel]
   if options.bidiMode == BidiMode.singleDirection:
-    levels = newSeq[BidiLevel](decoded.codepoints.len)
-    result.baseDirection =
-      if options.baseDirection == ParagraphDirection.rtl:
-        Direction.rtl
-      else:
-        Direction.ltr
+    levels = newSeq[EmbeddingLevel](decoded.codepoints.len)
     if result.baseDirection == Direction.rtl:
       for level in levels.mitems:
-        level = BidiLevel(1)
+        level = 1
   else:
     (result.baseDirection, levels) =
       resolveBidiLevels(decoded.codepoints, options.baseDirection)
@@ -161,12 +177,15 @@ proc analyzeBidi(decoded: DecodedText, options: ParagraphOptions): BidiAnalysis 
   while first < levels.len:
     var runScript = scriptFor(decoded.codepoints[first])
     var last = first + 1
-    while last < levels.len and levels[last].levelValue == levels[first].levelValue:
-      let nextScript = scriptFor(decoded.codepoints[last])
-      if runScript.scriptIsNeutral:
-        runScript = nextScript
-      elif not nextScript.scriptIsNeutral and uint32(nextScript) != uint32(runScript):
-        break
+    while last < levels.len and levels[last] == levels[first]:
+      # ASCII contains only Latin and Common scripts. Once the run is Latin,
+      # either script can be included without a Unicode script lookup.
+      if uint32(runScript) != uint32(scriptLatin) or decoded.codepoints[last] >= 128:
+        let nextScript = scriptFor(decoded.codepoints[last])
+        if runScript.scriptIsNeutral:
+          runScript = nextScript
+        elif not nextScript.scriptIsNeutral and uint32(nextScript) != uint32(runScript):
+          break
       inc last
     if uint32(runScript) == uint32(scriptUnknown):
       runScript = inferScript(decoded.codepoints, first, last)
@@ -175,13 +194,14 @@ proc analyzeBidi(decoded: DecodedText, options: ParagraphOptions): BidiAnalysis 
         options.language
       else:
         defaultLanguageForScript(runScript)
+    let level = BidiLevel(uint8(levels[first]))
     result.runs.add TextRun(
-      byteStart: decoded.byteStarts[first],
-      byteEnd: decoded.byteEnds[last - 1],
+      byteStart: decoded.byteStart(first),
+      byteEnd: decoded.byteEnd(last - 1),
       codepointStart: first,
       codepointEnd: last,
-      direction: levels[first].direction,
-      level: levels[first],
+      direction: level.direction,
+      level: level,
       script: runScript,
       language: language,
       features: options.features,
@@ -298,34 +318,43 @@ proc supportsRun(typeface: Typeface, decoded: DecodedText, run: TextRun): bool =
       return false
   true
 
-proc supportedPrefixEnd(
-    typefaces: openArray[Typeface],
-    typefaceIndex: int,
-    decoded: DecodedText,
-    first, ending: int,
+const
+  NoFace = -1
+  NoGlyphRequired = -2
+
+type CoverageCache = array[128, tuple[key: uint32, face: int]]
+
+proc preferredFace(
+    cache: var CoverageCache, faces: openArray[Typeface], codepoint: Codepoint
 ): int =
-  ## Extends a segment while the selected face covers it and no preferred
-  ## (earlier) face does, so fallback faces only cover what the primary lacks.
-  result = first
-  while result < ending:
-    let codepoint = decoded.codepoints[result]
-    if codepointNeedsGlyph(codepoint):
-      if not typefaces[typefaceIndex].font.hasGlyph(codepoint):
-        return
-      for preferred in 0 ..< typefaceIndex:
-        if typefaces[preferred].font.hasGlyph(codepoint):
-          return
-    inc result
+  # Valid Unicode scalars fit in 21 bits. Adding one reserves zero for an empty entry.
+  let key = uint32(codepoint) + 1
+  let slot = int(codepoint and uint32(cache.high))
+  if cache[slot].key == key:
+    return cache[slot].face
+  result = NoGlyphRequired
+  if codepointNeedsGlyph(codepoint):
+    result = NoFace
+    for index, face in faces:
+      if face.font.hasGlyph(codepoint):
+        result = index
+        break
+  cache[slot] = (key, result)
 
 proc sliceTextRun(run: TextRun, decoded: DecodedText, first, ending: int): TextRun =
   result = run
-  result.byteStart = decoded.byteStarts[first]
-  result.byteEnd = decoded.byteEnds[ending - 1]
+  result.byteStart = decoded.byteStart(first)
+  result.byteEnd = decoded.byteEnd(ending - 1)
   result.codepointStart = first
   result.codepointEnd = ending
 
 proc selectTypefaceSegment(
-    context: ShapeContext, text: string, decoded: DecodedText, run: TextRun, first: int
+    context: ShapeContext,
+    text: string,
+    decoded: DecodedText,
+    run: TextRun,
+    first: int,
+    cache: var CoverageCache,
 ): tuple[typefaceIndex, ending: int] =
   if context.typefaces.len == 0:
     raise newException(ValueError, "shape context requires at least one typeface")
@@ -336,21 +365,26 @@ proc selectTypefaceSegment(
     result.ending = run.codepointEnd
     return
 
-  var required = first
-  while required < run.codepointEnd and
-      not codepointNeedsGlyph(decoded.codepoints[required]):
-    inc required
-  if required == run.codepointEnd:
-    return (0, run.codepointEnd)
+  var index = first
+  while index < run.codepointEnd:
+    let face = cache.preferredFace(context.typefaces, decoded.codepoints[index])
+    inc index
+    if face == NoFace:
+      return (0, index)
+    if face >= 0:
+      while index < run.codepointEnd:
+        let next = cache.preferredFace(context.typefaces, decoded.codepoints[index])
+        if next != face and next != NoGlyphRequired:
+          break
+        inc index
+      return (face, index)
+  (0, index)
 
-  result.typefaceIndex = 0
-  for index, typeface in context.typefaces:
-    if typeface.font.hasGlyph(decoded.codepoints[required]):
-      result.typefaceIndex = index
-      result.ending =
-        context.typefaces.supportedPrefixEnd(index, decoded, first, run.codepointEnd)
-      return
-  result.ending = required + 1
+func runShapeOptions(options: ParagraphOptions): ShapeOptions =
+  # Each TextRun already carries its direction, script, language and features.
+  ShapeOptions(
+    flags: options.flags, shapers: options.shapers, clusterLevel: options.clusterLevel
+  )
 
 proc shapeParagraph*(
     font: Font, text: string, options = ParagraphOptions()
@@ -358,16 +392,8 @@ proc shapeParagraph*(
   let analysis = analyzeBidi(decodeUtf8(text), options)
   result.baseDirection = analysis.baseDirection
   result.logicalRuns = newSeq[ShapedRun](analysis.runs.len)
+  let shapeOptions = runShapeOptions(options)
   for index, run in analysis.runs:
-    let shapeOptions = initShapeOptions(
-      features = run.features,
-      direction = run.direction,
-      script = run.script,
-      language = run.language,
-      flags = options.flags,
-      shapers = options.shapers,
-      clusterLevel = options.clusterLevel,
-    )
     result.logicalRuns[index] = shapeRun(font, text, run, shapeOptions)
 
   let visualIndices = visualOrderIndices(analysis.runs)
@@ -384,24 +410,17 @@ proc shapeParagraph*(context: ShapeContext, text: string): ShapedParagraph =
   let decoded = decodeUtf8(text)
   let analysis = analyzeBidi(decoded, context.options)
   result.baseDirection = analysis.baseDirection
+  let shapeOptions = runShapeOptions(context.options)
+  var coverage: CoverageCache
   var logicalTextRuns: seq[TextRun]
   for run in analysis.runs:
     var first = run.codepointStart
     while first < run.codepointEnd:
-      let selection = context.selectTypefaceSegment(text, decoded, run, first)
+      let selection = context.selectTypefaceSegment(text, decoded, run, first, coverage)
       let segment = run.sliceTextRun(decoded, first, selection.ending)
-      let shapeOptions = initShapeOptions(
-        features = segment.features,
-        direction = segment.direction,
-        script = segment.script,
-        language = segment.language,
-        flags = context.options.flags,
-        shapers = context.options.shapers,
-        clusterLevel = context.options.clusterLevel,
-      )
       var shaped =
         shapeRun(context, text, segment, selection.typefaceIndex, shapeOptions)
-      if shaped.hasMissingGlyphs:
+      if context.typefaces.len > 1 and shaped.hasMissingGlyphs:
         for fallbackIndex, typeface in context.typefaces:
           if fallbackIndex != selection.typefaceIndex and
               typeface.supportsRun(decoded, segment):
@@ -473,10 +492,10 @@ proc glyphRangeForCodepoint*(
   let decoded = decodeUtf8(text)
   if codepointIndex < run.textRun.codepointStart or
       codepointIndex >= run.textRun.codepointEnd or
-      codepointIndex >= decoded.byteStarts.len:
+      codepointIndex >= decoded.codepoints.len:
     raise newException(ValueError, "codepoint index is outside the shaped run")
   glyphRangeForByteRange(
-    run, decoded.byteStarts[codepointIndex], decoded.byteEnds[codepointIndex]
+    run, decoded.byteStart(codepointIndex), decoded.byteEnd(codepointIndex)
   )
 
 func sameTextRun(a, b: TextRun): bool =

@@ -153,8 +153,8 @@ type
 
   DecodedText = object
     codepoints: seq[Codepoint]
-    byteStarts: seq[int]
-    byteEnds: seq[int]
+    # Rune boundaries, including the final byte length. Empty for the ASCII fast path.
+    byteOffsets: seq[int]
 
   BidiAnalysis = object
     baseDirection: Direction

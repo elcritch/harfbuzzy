@@ -262,6 +262,18 @@ jobs:
             --out:tests/harfbuzzy-static-feature.exe tests/tharfbuzzy.nim
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Test the optional Pixie layout adapter
+        if: runner.os == 'Linux'
+        run: |
+          atlas install --features:pixie
+          nim c -r -d:release tests/tpixie_layout.nim
+
+      - name: Test the optional HarfNim backend
+        if: runner.os == 'Linux'
+        run: |
+          atlas install --features:harfnim
+          nim c -r -d:release tests/tharfnim_backend.nim
+
   test-mingw:
     name: Windows MinGW dynlib
     runs-on: windows-2022

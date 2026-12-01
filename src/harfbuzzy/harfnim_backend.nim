@@ -1,17 +1,19 @@
 ## Harfnim shaping and glyph outlines with Harfbuzzy paragraph layout.
 
 import std/options
-import pkg/harfnim as engine
+import pkg/harfnim
+import pkg/harfnim/shape as shaping
 
 type
   Blob* = string
-  Face* = engine.SfntFont
-  Font* = engine.ShaperFont
+  Face* = harfnim.SfntFont
+  Font* = harfnim.ShaperFont
   Codepoint* = uint32
   Position* = int32
-  Tag* = engine.Tag
+  EmbeddingLevel = uint8
+  Tag* = harfnim.Tag
   Script* = distinct uint32
-  Language* = engine.Language
+  Language* = harfnim.Language
 
   BidiMode* {.pure.} = enum
     unicode ## Resolve mixed-direction text using Harfnim.
@@ -37,13 +39,13 @@ const
 proc toTag*(value: string): Tag =
   if value.len == 0:
     raise newException(ValueError, "tag string is empty")
-  engine.tagFromStr(value)
+  harfnim.tagFromStr(value)
 
 proc `$`*(script: Script): string =
-  engine.toStr(Tag(uint32(script)))
+  harfnim.toStr(Tag(uint32(script)))
 
 proc toLanguage*(value: string): Language =
-  engine.parseLanguage(value)
+  harfnim.parseLanguage(value)
 
 proc hasLanguage(language: Language): bool =
   language.tag.len > 0
@@ -54,21 +56,19 @@ proc defaultLanguage*(): Language =
 proc scriptFor*(codepoint: Codepoint): Script =
   if isEmojiCodepoint(codepoint):
     return scriptEmoji
-  Script(uint32(engine.tag(engine.scriptFor(codepoint))))
+  Script(uint32(harfnim.tag(harfnim.scriptFor(codepoint))))
 
 proc resolveBidiLevels(
     codepoints: openArray[Codepoint], direction: ParagraphDirection
-): tuple[baseDirection: Direction, levels: seq[BidiLevel]] =
+): tuple[baseDirection: Direction, levels: seq[EmbeddingLevel]] =
   let base =
     case direction
-    of ParagraphDirection.autoDetect: engine.bdAuto
-    of ParagraphDirection.ltr: engine.bdLtr
-    of ParagraphDirection.rtl: engine.bdRtl
-  let resolved = engine.bidiLevels(codepoints, base)
+    of ParagraphDirection.autoDetect: harfnim.bdAuto
+    of ParagraphDirection.ltr: harfnim.bdLtr
+    of ParagraphDirection.rtl: harfnim.bdRtl
+  let resolved = harfnim.bidiLevels(codepoints, base)
   result.baseDirection = if resolved.baseLevel == 1: Direction.rtl else: Direction.ltr
-  result.levels = newSeqOfCap[BidiLevel](resolved.levels.len)
-  for level in resolved.levels:
-    result.levels.add BidiLevel(level)
+  result.levels = resolved.levels
 
 proc initFeature*(
     tag: Tag, value = 1'u32, start = featureGlobalStart, ending = featureGlobalEnd
@@ -82,10 +82,10 @@ proc initBlob*(data: string): Blob =
   data
 
 proc initFace*(blob: Blob, index: Natural = 0): Face =
-  engine.parseFontString(blob, index)
+  harfnim.parseFontString(blob, index)
 
 proc initTypeface*(face: Face): Typeface =
-  Typeface(face: face, font: engine.newShaperFont(face))
+  Typeface(face: face, font: harfnim.newShaperFont(face))
 
 proc typefaceFromFile*(path: string, index: Natural = 0): Typeface =
   initTypeface(initFace(readFile(path), index))
@@ -97,19 +97,19 @@ proc setVariations*(font: var Font, variations: openArray[Variation]) =
   var coords = newSeqOfCap[tuple[tag: uint32, value: float32]](variations.len)
   for variation in variations:
     coords.add (uint32(variation.tag), variation.value)
-  engine.setVariations(font, coords)
+  harfnim.setVariations(font, coords)
 
 proc nominalGlyph*(font: Font, codepoint: Codepoint): Codepoint =
-  uint32(engine.nominalGlyph(font, codepoint).get(engine.GlyphId(0)))
+  uint32(harfnim.nominalGlyph(font, codepoint).get(harfnim.GlyphId(0)))
 
 proc hasGlyph*(font: Font, codepoint: Codepoint): bool =
   nominalGlyph(font, codepoint) != 0
 
 proc horizontalAdvance*(font: Font, glyph: Codepoint): Position =
-  engine.hAdvance(font, engine.GlyphId(glyph))
+  harfnim.hAdvance(font, harfnim.GlyphId(glyph))
 
 proc glyphExtents*(font: Font, glyph: Codepoint): GlyphExtents =
-  let extents = engine.glyphExtents(font, engine.GlyphId(glyph))
+  let extents = harfnim.glyphExtents(font, harfnim.GlyphId(glyph))
   if extents.isNone:
     raise newException(ValueError, "glyph has no extents")
   let e = extents.get
@@ -117,37 +117,37 @@ proc glyphExtents*(font: Font, glyph: Codepoint): GlyphExtents =
     xBearing: e.xBearing, yBearing: e.yBearing, width: e.width, height: e.height
   )
 
-func outlinePoint(point: engine.DrawPoint): OutlinePoint =
+func outlinePoint(point: harfnim.DrawPoint): OutlinePoint =
   OutlinePoint(x: float32(point.x), y: float32(point.y))
 
 proc glyphOutline*(font: Font, glyph: Codepoint): seq[OutlineCommand] =
   var commands: seq[OutlineCommand]
-  proc collect(op: engine.DrawOp) =
+  proc collect(op: harfnim.DrawOp) =
     case op.kind
-    of engine.DrawOpKind.moveTo, engine.DrawOpKind.lineTo:
+    of harfnim.DrawOpKind.moveTo, harfnim.DrawOpKind.lineTo:
       let kind =
-        if op.kind == engine.DrawOpKind.moveTo:
+        if op.kind == harfnim.DrawOpKind.moveTo:
           OutlineCommandKind.moveTo
         else:
           OutlineCommandKind.lineTo
       commands.add OutlineCommand(kind: kind, to: outlinePoint(op.to))
-    of engine.DrawOpKind.quadraticTo:
+    of harfnim.DrawOpKind.quadraticTo:
       commands.add OutlineCommand(
         kind: OutlineCommandKind.quadraticTo,
         to: outlinePoint(op.qTo),
         control1: outlinePoint(op.qCtrl),
       )
-    of engine.DrawOpKind.cubicTo:
+    of harfnim.DrawOpKind.cubicTo:
       commands.add OutlineCommand(
         kind: OutlineCommandKind.cubicTo,
         to: outlinePoint(op.cTo),
         control1: outlinePoint(op.c1),
         control2: outlinePoint(op.c2),
       )
-    of engine.DrawOpKind.closePath:
+    of harfnim.DrawOpKind.closePath:
       commands.add OutlineCommand(kind: OutlineCommandKind.closePath)
 
-  discard engine.drawGlyph(font, engine.GlyphId(glyph), collect)
+  discard harfnim.drawGlyph(font, harfnim.GlyphId(glyph), collect)
   result = move(commands)
 
 proc shapeRun*(
@@ -160,36 +160,36 @@ proc shapeRun*(
   if options.shapers.len > 0 and "ot" notin options.shapers:
     raise newException(ValueError, "Harfnim supports the OpenType shaper")
 
-  var buffer = engine.newBuffer()
+  var buffer = harfnim.newBuffer()
   buffer.pushStr(text[run.byteStart ..< run.byteEnd])
   buffer.direction =
     case run.direction
-    of Direction.ltr: engine.dirLeftToRight
-    of Direction.rtl: engine.dirRightToLeft
-    of Direction.ttb: engine.dirTopToBottom
-    of Direction.btt: engine.dirBottomToTop
-    of Direction.invalid: engine.dirInvalid
+    of Direction.ltr: harfnim.dirLeftToRight
+    of Direction.rtl: harfnim.dirRightToLeft
+    of Direction.ttb: harfnim.dirTopToBottom
+    of Direction.btt: harfnim.dirBottomToTop
+    of Direction.invalid: harfnim.dirInvalid
   if uint32(run.script) notin [uint32(scriptInvalid), uint32(scriptUnknown)]:
-    buffer.script = some(engine.Script(uint32(run.script)))
+    buffer.script = some(harfnim.Script(uint32(run.script)))
   if run.language.hasLanguage:
     buffer.language = some(run.language)
   for flag in options.flags:
-    buffer.flags = engine.BufferFlags(uint32(buffer.flags) or (1'u32 shl ord(flag)))
+    buffer.flags = harfnim.BufferFlags(uint32(buffer.flags) or (1'u32 shl ord(flag)))
   buffer.clusterLevel = uint32(ord(options.clusterLevel))
 
   if run.direction == Direction.rtl:
     for i in 0 ..< buffer.len:
-      let mirrored = engine.mirroringFor(buffer.info[i].glyphId)
+      let mirrored = harfnim.mirroringFor(buffer.info[i].glyphId)
       if mirrored.isSome and hasGlyph(font, mirrored.get):
         buffer.info[i].glyphId = mirrored.get
 
   let features = if run.features.len > 0: run.features else: options.features
-  var engineFeatures = newSeqOfCap[engine.Feature](features.len)
+  var engineFeatures = newSeqOfCap[harfnim.Feature](features.len)
   for feature in features:
-    engineFeatures.add engine.newFeature(
+    engineFeatures.add harfnim.newFeature(
       feature.tag, feature.value, feature.start, feature.ending
     )
-  engine.shape(font, buffer, engine.withDefaultFeatures(engineFeatures))
+  shaping.shape(font, buffer, harfnim.withDefaultFeatures(engineFeatures))
 
   result.textRun = run
   result.glyphRun.glyphs = newSeqOfCap[Glyph](buffer.len)
@@ -200,7 +200,7 @@ proc shapeRun*(
     result.glyphRun.glyphs.add Glyph(
       codepoint: info.glyphId,
       cluster: info.cluster + uint32(run.byteStart),
-      flags: uint32(engine.flagsOf(info)) and engine.DefinedGlyphFlagBits,
+      flags: uint32(harfnim.flagsOf(info)) and harfnim.DefinedGlyphFlagBits,
       xAdvance: pos.xAdvance,
       yAdvance: pos.yAdvance,
       xOffset: pos.xOffset,

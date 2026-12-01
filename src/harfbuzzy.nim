@@ -161,6 +161,7 @@ proc `=dup`(src: SubsetPlan): SubsetPlan =
 type
   Codepoint* = hb_codepoint_t
   Position* = hb_position_t
+  EmbeddingLevel = fribidi_raw.FriBidiLevel
 
   Tag* = distinct hb_tag_t
   # Keep Nim move/reset operations independent of the native C enum type.
@@ -209,7 +210,6 @@ type
 include harfbuzzy/private/paragraph_types
 
 const
-  defaultBidiMode = BidiMode.fribidi
   versionMajor* = HB_VERSION_MAJOR
   versionMinor* = HB_VERSION_MINOR
   versionMicro* = HB_VERSION_MICRO
@@ -228,6 +228,7 @@ const
   languageInvalid* = Language(HB_LANGUAGE_INVALID)
   tableGsub* = Tag(HB_OT_TAG_GSUB)
   tableGpos* = Tag(HB_OT_TAG_GPOS)
+  defaultBidiMode = BidiMode.fribidi
 
 func toRaw(direction: Direction): hb_direction_t =
   cast[hb_direction_t](cuint(ord(direction)))
@@ -522,35 +523,44 @@ proc scriptFor*(codepoint: Codepoint): Script =
     return scriptEmoji
   hb_unicode_script(hb_unicode_funcs_get_default(), hb_codepoint_t(codepoint)).toScript
 
+func simpleLatinParagraph(codepoints: openArray[Codepoint]): bool =
+  # Printable ASCII and U+00C0..U+00FF have no RTL letters, Arabic numbers,
+  # or directional controls. In an LTR paragraph all resolve to level zero.
+  for codepoint in codepoints:
+    if codepoint notin 0x20'u32 .. 0x7e'u32 and codepoint notin 0xc0'u32 .. 0xff'u32:
+      return false
+  true
+
 proc resolveBidiLevels(
     codepoints: openArray[Codepoint], direction: ParagraphDirection
-): tuple[baseDirection: Direction, levels: seq[BidiLevel]] =
-  var levels = newSeq[fribidi_raw.FriBidiLevel](codepoints.len)
-  result.levels = newSeq[BidiLevel](codepoints.len)
+): tuple[baseDirection: Direction, levels: seq[EmbeddingLevel]] =
   when not (defined(harfbuzzyStatic) or defined(features.harfbuzzy.static)) or
       defined(harfbuzzyNoFribidi):
     if fribidi_raw.fribidi_get_bidi_types == nil:
       raise newException(FriBidiLoadError, "FriBidi is not loaded; call loadFribidi()")
 
   let length = checkedCint(codepoints.len, "codepoint count")
-  var bidiTypes = newSeq[fribidi_raw.FriBidiCharType](codepoints.len)
-  var bracketTypes = newSeq[fribidi_raw.FriBidiBracketType](codepoints.len)
-  var base = direction.toFriBidiPar
+  result.levels = newSeq[EmbeddingLevel](codepoints.len)
+  if direction != ParagraphDirection.rtl and simpleLatinParagraph(codepoints):
+    result.baseDirection = Direction.ltr
+    return
 
-  fribidi_raw.fribidi_get_bidi_types(
-    unsafeAddr codepoints[0], length, addr bidiTypes[0]
-  )
+  var bidiTypes = newSeqUninit[fribidi_raw.FriBidiCharType](codepoints.len)
+  var bracketTypes = newSeqUninit[fribidi_raw.FriBidiBracketType](codepoints.len)
+  var base = direction.toFriBidiPar
+  fribidi_raw.fribidi_get_bidi_types(addr codepoints[0], length, addr bidiTypes[0])
   fribidi_raw.fribidi_get_bracket_types(
-    unsafeAddr codepoints[0], length, addr bidiTypes[0], addr bracketTypes[0]
+    addr codepoints[0], length, addr bidiTypes[0], addr bracketTypes[0]
   )
   let maxLevel = fribidi_raw.fribidi_get_par_embedding_levels_ex(
-    addr bidiTypes[0], addr bracketTypes[0], length, addr base, addr levels[0]
+    addr bidiTypes[0], addr bracketTypes[0], length, addr base, addr result.levels[0]
   )
   if maxLevel == 0:
     raise newException(ValueError, "FriBidi could not resolve embedding levels")
   result.baseDirection = base.baseDirection
-  for i, level in levels:
-    result.levels[i] = BidiLevel(uint8(level))
+
+proc hasLanguage(language: Language): bool =
+  hb_language_t(language) != HB_LANGUAGE_INVALID
 
 proc toRaw(feature: Feature): hb_feature_t =
   hb_feature_t(
@@ -967,9 +977,6 @@ proc typefaceFromFile*(
 ): Typeface =
   initTypeface(faceFromFile(path, index), useOpenTypeFuncs, scaleToUpem)
 
-proc hasLanguage(language: Language): bool =
-  hb_language_t(language) != HB_LANGUAGE_INVALID
-
 proc initBuffer*(): Buffer =
   result.handle = hb_buffer_create()
   if result.handle == nil:
@@ -1265,7 +1272,7 @@ proc execute*(
 proc shaper*(plan: ShapePlan): string =
   fromCString(hb_shape_plan_get_shaper(plan.requirePlan))
 
-proc toGlyphRun*(buffer: Buffer): GlyphRun =
+proc glyphRunFromBuffer(buffer: Buffer, clusterOffset: uint32): GlyphRun =
   var infoLength: cuint
   let infos = cast[ptr UncheckedArray[hb_glyph_info_t]](hb_buffer_get_glyph_infos(
     buffer.requireBuffer, addr infoLength
@@ -1278,7 +1285,7 @@ proc toGlyphRun*(buffer: Buffer): GlyphRun =
   if infoLength != positionLength:
     raise newException(ValueError, "HarfBuzz glyph info and position lengths differ")
 
-  result.glyphs = newSeq[Glyph](int(infoLength))
+  result.glyphs = newSeqUninit[Glyph](int(infoLength))
   if result.glyphs.len > 0:
     if infos == nil:
       raise newException(ValueError, "HarfBuzz returned null glyph info data")
@@ -1288,13 +1295,16 @@ proc toGlyphRun*(buffer: Buffer): GlyphRun =
   for i in 0 ..< result.glyphs.len:
     result.glyphs[i] = Glyph(
       codepoint: infos[i].codepoint,
-      cluster: infos[i].cluster,
+      cluster: infos[i].cluster + clusterOffset,
       flags: infos[i].mask and uint32(HB_GLYPH_FLAG_DEFINED),
       xAdvance: positions[i].x_advance,
       yAdvance: positions[i].y_advance,
       xOffset: positions[i].x_offset,
       yOffset: positions[i].y_offset,
     )
+
+proc toGlyphRun*(buffer: Buffer): GlyphRun =
+  glyphRunFromBuffer(buffer, 0)
 
 proc shapeText*(font: Font, text: string, options = ShapeOptions()): GlyphRun =
   var buffer = initBuffer()
@@ -1345,7 +1355,14 @@ proc shapeRun*(
     raise newException(ValueError, "text run byte start does not fit glyph clusters")
 
   var buffer = initBuffer()
-  buffer.addUtf8(text[run.byteStart ..< run.byteEnd])
+  let length = checkedCint(run.byteEnd - run.byteStart, "text length")
+  # Keep run-local clusters and shaping context while borrowing the original bytes.
+  let data =
+    if length == 0:
+      cstring("")
+    else:
+      cast[cstring](addr text[run.byteStart])
+  hb_buffer_add_utf8(buffer.requireBuffer, data, length, 0, length)
   buffer.setDirection(run.direction)
   if run.script.shouldSetScript:
     buffer.setScript(run.script)
@@ -1359,10 +1376,8 @@ proc shapeRun*(
   let features = if run.features.len > 0: run.features else: options.features
   shapeFull(font, buffer, features, options.shapers)
 
-  result = ShapedRun(textRun: run, glyphRun: buffer.toGlyphRun())
-  let clusterOffset = uint32(run.byteStart)
-  for glyph in result.glyphRun.glyphs.mitems:
-    glyph.cluster += clusterOffset
+  result =
+    ShapedRun(textRun: run, glyphRun: glyphRunFromBuffer(buffer, uint32(run.byteStart)))
 
 include harfbuzzy/private/paragraph
 
