@@ -18,3 +18,6 @@ feature "pixie":
 
 feature "harfnim":
   requires "gh:elcritch/harfnim#fix/unicode-space-advances"
+
+feature "harfnimBidi":
+  requires "gh:elcritch/harfnim#fix/unicode-space-advances"

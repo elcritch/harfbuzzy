@@ -3,9 +3,11 @@ import std/[os, sequtils, strutils, unittest]
 from std/unicode import Rune, toUTF8, runes
 
 import harfbuzzy
-import harfbuzzy/fribidi_raw
 import harfbuzzy/raw
 from harfbuzz/hb_draw import nil
+
+when paragraphUsesFriBidi:
+  import harfbuzzy/fribidi_raw
 
 when not hbStaticEnabled and (
   defined(harfbuzzRuntime) or defined(feature.harfbuzzy.runtime) or
@@ -14,7 +16,7 @@ when not hbStaticEnabled and (
   loadHarfbuzz()
   loadHarfbuzz(HarfBuzzLibrary.Subset)
 
-when not hbStaticEnabled and (
+when paragraphUsesFriBidi and not hbStaticEnabled and (
   defined(harfbuzzRuntime) or defined(harfbuzzyFribidiRuntime) or
   defined(feature.harfbuzzy.runtime) or defined(features.harfbuzzy.runtime)
 ):
@@ -96,10 +98,11 @@ suite "harfbuzzy raw bindings":
     check offsetOf(hb_glyph_info_t, cluster) == 8
     check offsetOf(hb_glyph_position_t, y_offset) == 12
     check offsetOf(hb_segment_properties_t, language) == 8
-    check sizeof(fribidi_raw.FriBidiChar) == 4
-    check sizeof(fribidi_raw.FriBidiCharType) == 4
-    check sizeof(fribidi_raw.FriBidiParType) == 4
-    check sizeof(fribidi_raw.FriBidiLevel) == 1
+    when paragraphUsesFriBidi:
+      check sizeof(fribidi_raw.FriBidiChar) == 4
+      check sizeof(fribidi_raw.FriBidiCharType) == 4
+      check sizeof(fribidi_raw.FriBidiParType) == 4
+      check sizeof(fribidi_raw.FriBidiLevel) == 1
 
   test "version symbols are callable":
     check versionString().len > 0
@@ -108,27 +111,28 @@ suite "harfbuzzy raw bindings":
     when hbStaticEnabled:
       check versionString() == staticHarfbuzz.harfbuzzVersion
 
-  test "FriBidi classifies brackets and resolves mixed-direction levels":
-    var
-      chars = [0x61'u32, 0x28'u32, 0x5D0'u32, 0x29'u32]
-      types: array[4, FriBidiCharType]
-      brackets: array[4, FriBidiBracketType]
-      levels: array[4, FriBidiLevel]
-      direction = FRIBIDI_PAR_LTR
-    check fribidi_raw.fribidi_get_bidi_type(chars[2]) == FRIBIDI_TYPE_RTL
-    fribidi_raw.fribidi_get_bidi_types(addr chars[0], chars.len.cint, addr types[0])
-    check types[2] == FRIBIDI_TYPE_RTL
-    fribidi_raw.fribidi_get_bracket_types(
-      addr chars[0], chars.len.cint, addr types[0], addr brackets[0]
-    )
-    check brackets[1] != 0
-    check brackets[3] != 0
-    check fribidi_raw.fribidi_get_par_embedding_levels_ex(
-      addr types[0], addr brackets[0], chars.len.cint, addr direction, addr levels[0]
-    ) > 0
-    check direction == FRIBIDI_PAR_LTR
-    check levels[0] == 0
-    check fribidi_raw.fribidi_level_is_rtl(levels[2])
+  when paragraphUsesFriBidi:
+    test "FriBidi classifies brackets and resolves mixed-direction levels":
+      var
+        chars = [0x61'u32, 0x28'u32, 0x5D0'u32, 0x29'u32]
+        types: array[4, FriBidiCharType]
+        brackets: array[4, FriBidiBracketType]
+        levels: array[4, FriBidiLevel]
+        direction = FRIBIDI_PAR_LTR
+      check fribidi_raw.fribidi_get_bidi_type(chars[2]) == FRIBIDI_TYPE_RTL
+      fribidi_raw.fribidi_get_bidi_types(addr chars[0], chars.len.cint, addr types[0])
+      check types[2] == FRIBIDI_TYPE_RTL
+      fribidi_raw.fribidi_get_bracket_types(
+        addr chars[0], chars.len.cint, addr types[0], addr brackets[0]
+      )
+      check brackets[1] != 0
+      check brackets[3] != 0
+      check fribidi_raw.fribidi_get_par_embedding_levels_ex(
+        addr types[0], addr brackets[0], chars.len.cint, addr direction, addr levels[0]
+      ) > 0
+      check direction == FRIBIDI_PAR_LTR
+      check levels[0] == 0
+      check fribidi_raw.fribidi_level_is_rtl(levels[2])
 
   test "array APIs can be used as C function pointers":
     var
@@ -386,49 +390,50 @@ suite "harfbuzzy wrapper":
     slice.byteEnd = text.len
     check font.shapeRun(text, slice, options).len == 0
 
-  test "paragraph levels match FriBidi across Latin blocks and directional boundaries":
-    var printable = ""
-    for cp in 0x20 .. 0x7e:
-      printable.add char(cp)
-    for cp in 0xc0 .. 0xff:
-      printable.add Rune(cp).toUTF8
-    for text in [
-      printable,
-      "12 ($3.40) 456",
-      "a".repeat(15) & hebrewText & "123 b".repeat(5),
-      "a".repeat(16) & "\u2067" & arabicText & "\u2069",
-      "a".repeat(17) & "\u202e987\u202c",
-    ]:
-      var codepoints: seq[uint32]
-      for rune in text.runes:
-        codepoints.add uint32(rune)
-      for direction in [
-        ParagraphDirection.autoDetect, ParagraphDirection.ltr, ParagraphDirection.rtl
+  when paragraphUsesFriBidi:
+    test "paragraph levels match FriBidi across Latin blocks and directional boundaries":
+      var printable = ""
+      for cp in 0x20 .. 0x7e:
+        printable.add char(cp)
+      for cp in 0xc0 .. 0xff:
+        printable.add Rune(cp).toUTF8
+      for text in [
+        printable,
+        "12 ($3.40) 456",
+        "a".repeat(15) & hebrewText & "123 b".repeat(5),
+        "a".repeat(16) & "\u2067" & arabicText & "\u2069",
+        "a".repeat(17) & "\u202e987\u202c",
       ]:
-        var
-          types = newSeq[FriBidiCharType](codepoints.len)
-          brackets = newSeq[FriBidiBracketType](codepoints.len)
-          levels = newSeq[FriBidiLevel](codepoints.len)
-          base =
-            case direction
-            of ParagraphDirection.autoDetect: FRIBIDI_PAR_ON
-            of ParagraphDirection.ltr: FRIBIDI_PAR_LTR
-            of ParagraphDirection.rtl: FRIBIDI_PAR_RTL
-        let count = cint(codepoints.len)
-        fribidi_get_bidi_types(addr codepoints[0], count, addr types[0])
-        fribidi_get_bracket_types(
-          addr codepoints[0], count, addr types[0], addr brackets[0]
-        )
-        require fribidi_get_par_embedding_levels_ex(
-          addr types[0], addr brackets[0], count, addr base, addr levels[0]
-        ) != 0
-        var covered = 0
-        for run in bidiRuns(text, initParagraphOptions(baseDirection = direction)):
-          check run.codepointStart == covered
-          for index in run.codepointStart ..< run.codepointEnd:
-            check run.level.levelValue == int(levels[index])
-          covered = run.codepointEnd
-        check covered == codepoints.len
+        var codepoints: seq[uint32]
+        for rune in text.runes:
+          codepoints.add uint32(rune)
+        for direction in [
+          ParagraphDirection.autoDetect, ParagraphDirection.ltr, ParagraphDirection.rtl
+        ]:
+          var
+            types = newSeq[FriBidiCharType](codepoints.len)
+            brackets = newSeq[FriBidiBracketType](codepoints.len)
+            levels = newSeq[FriBidiLevel](codepoints.len)
+            base =
+              case direction
+              of ParagraphDirection.autoDetect: FRIBIDI_PAR_ON
+              of ParagraphDirection.ltr: FRIBIDI_PAR_LTR
+              of ParagraphDirection.rtl: FRIBIDI_PAR_RTL
+          let count = cint(codepoints.len)
+          fribidi_get_bidi_types(addr codepoints[0], count, addr types[0])
+          fribidi_get_bracket_types(
+            addr codepoints[0], count, addr types[0], addr brackets[0]
+          )
+          require fribidi_get_par_embedding_levels_ex(
+            addr types[0], addr brackets[0], count, addr base, addr levels[0]
+          ) != 0
+          var covered = 0
+          for run in bidiRuns(text, initParagraphOptions(baseDirection = direction)):
+            check run.codepointStart == covered
+            for index in run.codepointStart ..< run.codepointEnd:
+              check run.level.levelValue == int(levels[index])
+            covered = run.codepointEnd
+          check covered == codepoints.len
 
   test "unknown script option lets HarfBuzz infer complex script properties":
     var buffer = initBuffer()

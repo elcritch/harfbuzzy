@@ -172,7 +172,7 @@ proc analyzeBidi(decoded: DecodedText, options: ParagraphOptions): BidiAnalysis 
         level = 1
   else:
     (result.baseDirection, levels) =
-      resolveBidiLevels(decoded.codepoints, options.baseDirection)
+      resolveBidiLevels(decoded.codepoints, options.baseDirection, options.bidiMode)
   var first = 0
   while first < levels.len:
     var runScript = scriptFor(decoded.codepoints[first])

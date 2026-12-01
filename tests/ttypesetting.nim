@@ -5,6 +5,8 @@ import harfbuzzy/typesetting
 when defined(harfbuzzRuntime) or defined(feature.harfbuzzy.runtime) or
     defined(features.harfbuzzy.runtime):
   loadHarfbuzz()
+
+when declared(loadFribidi):
   loadFribidi()
 
 const Fixtures = currentSourcePath().parentDir / "fixtures" / "outlines"
