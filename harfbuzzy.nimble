@@ -17,4 +17,4 @@ feature "pixie":
   requires "vmath"
 
 feature "harfnim":
-  requires "gh:nimbase/harfnim#c014b40b23b959602198c4d9fd43ad0b54377120"
+  requires "gh:elcritch/harfnim#fix/unicode-space-advances"
