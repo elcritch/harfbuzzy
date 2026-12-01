@@ -19,10 +19,11 @@ type
     unicode ## Resolve mixed-direction text using Harfnim.
     singleDirection ## Assume the entire paragraph has the specified direction.
 
-include private/paragraph_types
+const defaultBidiMode = BidiMode.unicode
+
+include private/paragraph_types, private/harfnim_bidi
 
 const
-  defaultBidiMode = BidiMode.unicode
   featureGlobalStart* = 0'u32
   featureGlobalEnd* = uint32.high
   scriptInvalid* = Script(0)
@@ -59,16 +60,9 @@ proc scriptFor*(codepoint: Codepoint): Script =
   Script(uint32(harfnim.tag(harfnim.scriptFor(codepoint))))
 
 proc resolveBidiLevels(
-    codepoints: openArray[Codepoint], direction: ParagraphDirection
+    codepoints: openArray[Codepoint], direction: ParagraphDirection, mode: BidiMode
 ): tuple[baseDirection: Direction, levels: seq[EmbeddingLevel]] =
-  let base =
-    case direction
-    of ParagraphDirection.autoDetect: harfnim.bdAuto
-    of ParagraphDirection.ltr: harfnim.bdLtr
-    of ParagraphDirection.rtl: harfnim.bdRtl
-  let resolved = harfnim.bidiLevels(codepoints, base)
-  result.baseDirection = if resolved.baseLevel == 1: Direction.rtl else: Direction.ltr
-  result.levels = resolved.levels
+  harfnimLevels(codepoints, direction)
 
 proc initFeature*(
     tag: Tag, value = 1'u32, start = featureGlobalStart, ending = featureGlobalEnd

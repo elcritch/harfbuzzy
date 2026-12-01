@@ -6,11 +6,20 @@ when not (defined(gcarc) or defined(gcorc) or defined(gcatomicarc)):
       "harfbuzzy requires --mm:arc, --mm:orc, or --mm:atomicArc for deterministic HarfBuzz handle destructors"
   .}
 
-import harfbuzzy/[fribidi_raw, raw]
+import harfbuzzy/raw
+import harfbuzzy/private/bidi_config
 
-when not (defined(harfbuzzyStatic) or defined(features.harfbuzzy.static)) or
-    defined(harfbuzzyNoFribidi):
-  export loadFribidi, FriBidiLoadError
+const paragraphUsesFriBidi* = not useHarfnimBidi
+  ## Whether mixed-direction paragraphs use FriBidi in this build.
+
+when paragraphUsesFriBidi:
+  import harfbuzzy/fribidi_raw
+  type EmbeddingLevel = fribidi_raw.FriBidiLevel
+  when not (defined(harfbuzzyStatic) or defined(features.harfbuzzy.static)) or
+      not bundleFriBidi:
+    export loadFribidi, FriBidiLoadError
+else:
+  type EmbeddingLevel = uint8
 
 when defined(harfbuzzRuntime) or (
   (defined(feature.harfbuzzy.runtime) or defined(features.harfbuzzy.runtime)) and
@@ -161,7 +170,6 @@ proc `=dup`(src: SubsetPlan): SubsetPlan =
 type
   Codepoint* = hb_codepoint_t
   Position* = hb_position_t
-  EmbeddingLevel = fribidi_raw.FriBidiLevel
 
   Tag* = distinct hb_tag_t
   # Keep Nim move/reset operations independent of the native C enum type.
@@ -206,8 +214,14 @@ type
     ## Select paragraph direction analysis.
     fribidi ## Resolve mixed-direction text with FriBidi.
     singleDirection ## Assume the entire paragraph has the specified direction.
+    harfnim ## Resolve mixed-direction text with the `harfnimBidi` feature.
+
+const defaultBidiMode = if paragraphUsesFriBidi: BidiMode.fribidi else: BidiMode.harfnim
 
 include harfbuzzy/private/paragraph_types
+
+when not paragraphUsesFriBidi:
+  include harfbuzzy/private/harfnim_bidi
 
 const
   versionMajor* = HB_VERSION_MAJOR
@@ -228,7 +242,6 @@ const
   languageInvalid* = Language(HB_LANGUAGE_INVALID)
   tableGsub* = Tag(HB_OT_TAG_GSUB)
   tableGpos* = Tag(HB_OT_TAG_GPOS)
-  defaultBidiMode = BidiMode.fribidi
 
 func toRaw(direction: Direction): hb_direction_t =
   cast[hb_direction_t](cuint(ord(direction)))
@@ -503,18 +516,6 @@ proc toFeature*(value: string): Feature =
 proc initVariation*(tag: Tag, value: float32): Variation =
   Variation(tag: tag, value: value)
 
-func toFriBidiPar(direction: ParagraphDirection): fribidi_raw.FriBidiParType =
-  case direction
-  of ParagraphDirection.autoDetect: fribidi_raw.FRIBIDI_PAR_ON
-  of ParagraphDirection.ltr: fribidi_raw.FRIBIDI_PAR_LTR
-  of ParagraphDirection.rtl: fribidi_raw.FRIBIDI_PAR_RTL
-
-func baseDirection(base: fribidi_raw.FriBidiParType): Direction =
-  if base == fribidi_raw.FRIBIDI_PAR_RTL or base == fribidi_raw.FRIBIDI_PAR_WRTL:
-    Direction.rtl
-  else:
-    Direction.ltr
-
 func shouldSetScript(script: Script): bool =
   script.toRaw != HB_SCRIPT_INVALID and script.toRaw != HB_SCRIPT_UNKNOWN
 
@@ -523,41 +524,65 @@ proc scriptFor*(codepoint: Codepoint): Script =
     return scriptEmoji
   hb_unicode_script(hb_unicode_funcs_get_default(), hb_codepoint_t(codepoint)).toScript
 
-func simpleLatinParagraph(codepoints: openArray[Codepoint]): bool =
-  # Printable ASCII and U+00C0..U+00FF have no RTL letters, Arabic numbers,
-  # or directional controls. In an LTR paragraph all resolve to level zero.
-  for codepoint in codepoints:
-    if codepoint notin 0x20'u32 .. 0x7e'u32 and codepoint notin 0xc0'u32 .. 0xff'u32:
-      return false
-  true
+when paragraphUsesFriBidi:
+  func toFriBidiPar(direction: ParagraphDirection): fribidi_raw.FriBidiParType =
+    case direction
+    of ParagraphDirection.autoDetect: fribidi_raw.FRIBIDI_PAR_ON
+    of ParagraphDirection.ltr: fribidi_raw.FRIBIDI_PAR_LTR
+    of ParagraphDirection.rtl: fribidi_raw.FRIBIDI_PAR_RTL
+
+  func baseDirection(base: fribidi_raw.FriBidiParType): Direction =
+    if base == fribidi_raw.FRIBIDI_PAR_RTL or base == fribidi_raw.FRIBIDI_PAR_WRTL:
+      Direction.rtl
+    else:
+      Direction.ltr
+
+  func simpleLatinParagraph(codepoints: openArray[Codepoint]): bool =
+    # Printable ASCII and U+00C0..U+00FF have no RTL letters, Arabic numbers,
+    # or directional controls. In an LTR paragraph all resolve to level zero.
+    for codepoint in codepoints:
+      if codepoint notin 0x20'u32 .. 0x7e'u32 and codepoint notin 0xc0'u32 .. 0xff'u32:
+        return false
+    true
+
+  proc friBidiLevels(
+      codepoints: openArray[Codepoint], direction: ParagraphDirection
+  ): tuple[baseDirection: Direction, levels: seq[EmbeddingLevel]] =
+    when not (defined(harfbuzzyStatic) or defined(features.harfbuzzy.static)) or
+        not bundleFriBidi:
+      if fribidi_raw.fribidi_get_bidi_types == nil:
+        raise
+          newException(FriBidiLoadError, "FriBidi is not loaded; call loadFribidi()")
+
+    let length = checkedCint(codepoints.len, "codepoint count")
+    result.levels = newSeq[EmbeddingLevel](codepoints.len)
+    if direction != ParagraphDirection.rtl and simpleLatinParagraph(codepoints):
+      result.baseDirection = Direction.ltr
+      return
+
+    var bidiTypes = newSeqUninit[fribidi_raw.FriBidiCharType](codepoints.len)
+    var bracketTypes = newSeqUninit[fribidi_raw.FriBidiBracketType](codepoints.len)
+    var base = direction.toFriBidiPar
+    fribidi_raw.fribidi_get_bidi_types(addr codepoints[0], length, addr bidiTypes[0])
+    fribidi_raw.fribidi_get_bracket_types(
+      addr codepoints[0], length, addr bidiTypes[0], addr bracketTypes[0]
+    )
+    let maxLevel = fribidi_raw.fribidi_get_par_embedding_levels_ex(
+      addr bidiTypes[0], addr bracketTypes[0], length, addr base, addr result.levels[0]
+    )
+    if maxLevel == 0:
+      raise newException(ValueError, "FriBidi could not resolve embedding levels")
+    result.baseDirection = base.baseDirection
 
 proc resolveBidiLevels(
-    codepoints: openArray[Codepoint], direction: ParagraphDirection
+    codepoints: openArray[Codepoint], direction: ParagraphDirection, mode: BidiMode
 ): tuple[baseDirection: Direction, levels: seq[EmbeddingLevel]] =
-  when not (defined(harfbuzzyStatic) or defined(features.harfbuzzy.static)) or
-      defined(harfbuzzyNoFribidi):
-    if fribidi_raw.fribidi_get_bidi_types == nil:
-      raise newException(FriBidiLoadError, "FriBidi is not loaded; call loadFribidi()")
-
-  let length = checkedCint(codepoints.len, "codepoint count")
-  result.levels = newSeq[EmbeddingLevel](codepoints.len)
-  if direction != ParagraphDirection.rtl and simpleLatinParagraph(codepoints):
-    result.baseDirection = Direction.ltr
-    return
-
-  var bidiTypes = newSeqUninit[fribidi_raw.FriBidiCharType](codepoints.len)
-  var bracketTypes = newSeqUninit[fribidi_raw.FriBidiBracketType](codepoints.len)
-  var base = direction.toFriBidiPar
-  fribidi_raw.fribidi_get_bidi_types(addr codepoints[0], length, addr bidiTypes[0])
-  fribidi_raw.fribidi_get_bracket_types(
-    addr codepoints[0], length, addr bidiTypes[0], addr bracketTypes[0]
-  )
-  let maxLevel = fribidi_raw.fribidi_get_par_embedding_levels_ex(
-    addr bidiTypes[0], addr bracketTypes[0], length, addr base, addr result.levels[0]
-  )
-  if maxLevel == 0:
-    raise newException(ValueError, "FriBidi could not resolve embedding levels")
-  result.baseDirection = base.baseDirection
+  if mode != defaultBidiMode:
+    raise newException(ValueError, "unavailable paragraph bidi mode: " & $mode)
+  when paragraphUsesFriBidi:
+    friBidiLevels(codepoints, direction)
+  else:
+    harfnimLevels(codepoints, direction)
 
 proc hasLanguage(language: Language): bool =
   hb_language_t(language) != HB_LANGUAGE_INVALID

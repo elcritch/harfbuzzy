@@ -122,7 +122,7 @@ type
     clusterLevel*: ClusterLevel
 
   ParagraphOptions* = object
-    bidiMode*: BidiMode
+    bidiMode*: BidiMode = defaultBidiMode
     baseDirection*: ParagraphDirection
     language*: Language
     features*: seq[Feature]

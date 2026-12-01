@@ -2,10 +2,10 @@ import std/os
 
 import harfbuzzy
 
-when defined(harfbuzzRuntime):
+when declared(loadHarfbuzz):
   loadHarfbuzz()
 
-when defined(harfbuzzRuntime) or defined(harfbuzzyFribidiRuntime):
+when declared(loadFribidi):
   loadFribidi()
 
 proc findFont(paths: openArray[string]): string =
