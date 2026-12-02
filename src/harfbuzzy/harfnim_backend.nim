@@ -2,6 +2,7 @@
 
 import std/options
 import pkg/harfnim
+import pkg/harfnim/script as scriptTags
 import pkg/harfnim/shape as shaping
 
 type
@@ -57,7 +58,7 @@ proc defaultLanguage*(): Language =
 proc scriptFor*(codepoint: Codepoint): Script =
   if isEmojiCodepoint(codepoint):
     return scriptEmoji
-  Script(uint32(harfnim.tag(harfnim.scriptFor(codepoint))))
+  Script(uint32(scriptTags.tag(harfnim.scriptFor(codepoint))))
 
 proc resolveBidiLevels(
     codepoints: openArray[Codepoint], direction: ParagraphDirection, mode: BidiMode
