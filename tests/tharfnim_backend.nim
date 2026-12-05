@@ -1,0 +1,55 @@
+when defined(feature.harfbuzzy.harfnim) or defined(feature.figdraw.textBackendHarfnim):
+  import std/[os, sequtils, unittest]
+  import harfbuzzy/harfnim_backend
+
+  const fixtures = currentSourcePath().parentDir / "fixtures" / "outlines"
+
+  suite "Harfnim backend":
+    test "maps ASCII and mixed-direction fallback glyphs to source bytes":
+      let primary = typefaceFromFile(fixtures / "quadratic.ttf")
+      let fallback = typefaceFromFile(fixtures / "layout.ttf")
+      let context = initShapeContext(primary, [fallback])
+
+      let ascii = context.shapeParagraph("A A")
+      require ascii.logicalRuns.len == 1
+      check ascii.logicalRuns[0].typefaceIndex == 0
+      check ascii.logicalRuns[0].glyphRangeForCodepoint("A A", 2) ==
+        GlyphRange(glyphStart: 2, glyphEnd: 3)
+
+      let text = "A \u0628 A"
+      let mixed = context.shapeParagraph(text)
+      require mixed.logicalRuns.len == 3
+      check mixed.logicalRuns.mapIt(it.typefaceIndex) == @[0, 1, 0]
+      let rtl = mixed.logicalRuns[1]
+      check rtl.textRun.direction == Direction.rtl
+      check (rtl.textRun.byteStart, rtl.textRun.byteEnd) == (2, 4)
+      check not rtl.hasMissingGlyphs
+      check rtl.glyphRangeForCodepoint(text, 2) == GlyphRange(
+        glyphStart: 0, glyphEnd: 1
+      )
+      require mixed.logicalRuns[2].glyphRun.len > 0
+      check mixed.logicalRuns[2].glyphRun.glyphs[^1].cluster == 5
+
+    test "draws cubic and quadratic glyph outlines":
+      for (name, curve) in [
+        ("quadratic.ttf", OutlineCommandKind.quadraticTo),
+        ("cubic.otf", OutlineCommandKind.cubicTo),
+      ]:
+        let face = typefaceFromFile(fixtures / name)
+        let glyph = face.font.nominalGlyph(uint32('A'))
+        require glyph != 0
+        let commands = face.font.glyphOutline(glyph)
+        check commands.anyIt(it.kind == curve)
+        check commands[^1].kind == OutlineCommandKind.closePath
+        check face.font.glyphOutline(face.font.nominalGlyph(uint32(' '))).len == 0
+
+    test "changes advance-independent outline bounds at a variable location":
+      var face = typefaceFromFile(fixtures / "variable.ttf")
+      let glyph = face.font.nominalGlyph(uint32('A'))
+      let width = face.font.glyphExtents(glyph).width
+      let advance = face.font.horizontalAdvance(glyph)
+      face.font.setVariations([initVariation(toTag("wght"), 900)])
+      check face.font.glyphExtents(glyph).width == width + 100
+      check face.font.horizontalAdvance(glyph) == advance
+      face.font.setVariations([])
+      check face.font.glyphExtents(glyph).width == width

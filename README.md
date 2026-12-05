@@ -168,11 +168,25 @@ require HarfBuzz 7.0 or newer, and remain valid after the font is released.
 
 ## Build
 
+The experimental `harfnim` Atlas feature enables
+`import harfbuzzy/harfnim_backend` for shaping, paragraph bidi, font fallback,
+and glyph outlines with Nim. It shares the paragraph API with `harfbuzzy`.
+The standard `harfbuzzy` module remains the entry point for the HarfBuzz
+bindings and subsetting.
+
 Install dependencies with Atlas:
 
 ```sh
 atlas install
 ```
+
+Run `atlas install --features:harfnim` to enable the experimental backend.
+
+Run `atlas install --features:harfnimBidi` to keep native HarfBuzz shaping and
+use HarfNim for Unicode bidi analysis. Mixed-direction paragraphs default to
+`BidiMode.harfnim` in this build. The `paragraphUsesFriBidi` constant lets
+consumers conditionally load FriBidi. The `static` feature also omits the
+bundled FriBidi build when `harfnimBidi` is enabled.
 
 Run tests:
 

@@ -268,6 +268,21 @@ jobs:
           atlas install --features:pixie
           nim c -r -d:release tests/tpixie_layout.nim
 
+      - name: Test the optional HarfNim backend
+        if: runner.os == 'Linux'
+        run: |
+          atlas install --features:harfnim
+          nim c -r -d:release tests/tharfnim_backend.nim
+
+      - name: Test native HarfBuzz with HarfNim bidi
+        if: runner.os == 'Linux'
+        run: |
+          atlas install --features:runtime,harfnimBidi
+          nim c -r -d:harfbuzzyFribidiDynlib=missing-fribidi tests/tharfnim_bidi.nim
+          atlas install --features:static,harfnimBidi
+          nim c -r "-d:harfbuzzyStaticCache=$GITHUB_WORKSPACE/deps/harfbuzz-static" \
+            tests/tharfnim_bidi.nim
+
   test-mingw:
     name: Windows MinGW dynlib
     runs-on: windows-2022
