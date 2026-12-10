@@ -181,7 +181,6 @@ atlas install
 ```
 
 Run `atlas install --features:harfnim` to enable the experimental backend.
-Both HarfNim features require HarfNim 0.2.1 or later.
 
 Run `atlas install --features:harfnimBidi` to keep native HarfBuzz shaping and
 use HarfNim for Unicode bidi analysis. Mixed-direction paragraphs default to
