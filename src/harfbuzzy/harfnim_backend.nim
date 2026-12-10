@@ -145,6 +145,63 @@ proc glyphOutline*(font: Font, glyph: Codepoint): seq[OutlineCommand] =
   discard harfnim.drawGlyph(font, harfnim.GlyphId(glyph), collect)
   result = move(commands)
 
+type GlyphHinting* {.pure.} = enum
+  ## Grid fitting applied by `hintedGlyphOutline`.
+  none ## Scale the outline to the pixel size without fitting it.
+  light
+    ## Fit the vertical axis only, with the font's TrueType bytecode when
+    ## it has some and HarfNim's automatic hinter otherwise. Advances and
+    ## horizontal positions stay unhinted.
+
+proc hintedGlyphOutline*(
+    font: Font, glyph: Codepoint, ppem: float32, hinting = GlyphHinting.light
+): seq[OutlineCommand] =
+  ## Returns a glyph's contours fitted for `ppem` pixels per em, in device
+  ## pixels with Y upwards and the glyph origin at 0,0. Unlike
+  ## `glyphOutline`, coordinates are already scaled, so callers must not
+  ## scale by units per em again. Sizes or glyphs the font does not hint
+  ## come back unhinted at the same scale. Returns an empty sequence for an
+  ## outline-less glyph, an undecodable glyph, or a `ppem` outside
+  ## (0, 2048].
+  const fixedOne = 64'f32
+  let engine =
+    case hinting
+    of GlyphHinting.none: harfnim.heNone
+    of GlyphHinting.light: harfnim.heAuto
+  var commands: seq[OutlineCommand]
+  func px(point: harfnim.DrawPoint): OutlinePoint =
+    OutlinePoint(x: float32(point.x) / fixedOne, y: float32(point.y) / fixedOne)
+
+  proc collect(op: harfnim.DrawOp) =
+    case op.kind
+    of harfnim.DrawOpKind.moveTo:
+      commands.add OutlineCommand(kind: OutlineCommandKind.moveTo, to: px(op.to))
+    of harfnim.DrawOpKind.lineTo:
+      commands.add OutlineCommand(kind: OutlineCommandKind.lineTo, to: px(op.to))
+    of harfnim.DrawOpKind.quadraticTo:
+      commands.add OutlineCommand(
+        kind: OutlineCommandKind.quadraticTo, to: px(op.qTo), control1: px(op.qCtrl)
+      )
+    of harfnim.DrawOpKind.cubicTo:
+      commands.add OutlineCommand(
+        kind: OutlineCommandKind.cubicTo,
+        to: px(op.cTo),
+        control1: px(op.c1),
+        control2: px(op.c2),
+      )
+    of harfnim.DrawOpKind.closePath:
+      commands.add OutlineCommand(kind: OutlineCommandKind.closePath)
+
+  discard harfnim.drawHintedGlyph(
+    font,
+    harfnim.GlyphId(glyph),
+    float64(ppem),
+    collect,
+    harfnim.smoothTarget(harfnim.smLight),
+    engine,
+  )
+  result = move(commands)
+
 proc shapeRun*(
     font: Font, text: string, run: TextRun, options = ShapeOptions()
 ): ShapedRun =

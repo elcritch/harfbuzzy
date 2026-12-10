@@ -43,6 +43,40 @@ when defined(feature.harfbuzzy.harfnim) or defined(feature.figdraw.textBackendHa
         check commands[^1].kind == OutlineCommandKind.closePath
         check face.font.glyphOutline(face.font.nominalGlyph(uint32(' '))).len == 0
 
+    test "draws hinted outlines in device pixels":
+      for name in ["quadratic.ttf", "cubic.otf"]:
+        let face = typefaceFromFile(fixtures / name)
+        let glyph = face.font.nominalGlyph(uint32('A'))
+        require glyph != 0
+        let ppem = 13'f32
+        let scale = ppem / face.face.upem.float32
+        let raw = face.font.glyphOutline(glyph)
+        let plain = face.font.hintedGlyphOutline(glyph, ppem, GlyphHinting.none)
+        require plain.len == raw.len
+        for i, command in plain:
+          check command.kind == raw[i].kind
+          if command.kind != OutlineCommandKind.closePath:
+            check abs(command.to.x - raw[i].to.x * scale) <= 1 / 64
+            check abs(command.to.y - raw[i].to.y * scale) <= 1 / 64
+
+        let hinted = face.font.hintedGlyphOutline(glyph, ppem)
+        require hinted.len > 0
+        check hinted[^1].kind == OutlineCommandKind.closePath
+        var xMin, hintedXMin = Inf.float32
+        for command in plain:
+          if command.kind != OutlineCommandKind.closePath:
+            xMin = min(xMin, command.to.x)
+        for command in hinted:
+          if command.kind != OutlineCommandKind.closePath:
+            hintedXMin = min(hintedXMin, command.to.x)
+        # Light hinting leaves the horizontal axis alone.
+        check abs(hintedXMin - xMin) <= 1 / 64
+
+        check face.font.hintedGlyphOutline(face.font.nominalGlyph(uint32(' ')), ppem).len ==
+          0
+        check face.font.hintedGlyphOutline(glyph, 0).len == 0
+        check face.font.hintedGlyphOutline(glyph, 4096).len == 0
+
     test "changes advance-independent outline bounds at a variable location":
       var face = typefaceFromFile(fixtures / "variable.ttf")
       let glyph = face.font.nominalGlyph(uint32('A'))
