@@ -1,4 +1,4 @@
-version       = "0.8.0"
+version       = "0.8.1"
 author        = "elcritch"
 description   = "Nim bindings and wrappers for HarfBuzz."
 license       = "MIT"
@@ -17,7 +17,7 @@ feature "pixie":
   requires "vmath"
 
 feature "harfnim":
-  requires "gh:elcritch/harfnim#fix/unicode-space-advances"
+  requires "gh:nimbase/harfnim >= 0.2.1"
 
 feature "harfnimBidi":
-  requires "gh:elcritch/harfnim#fix/unicode-space-advances"
+  requires "gh:nimbase/harfnim >= 0.2.1"
