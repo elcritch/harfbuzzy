@@ -5,6 +5,8 @@ import pkg/harfnim
 import pkg/harfnim/script as scriptTags
 import pkg/harfnim/shape as shaping
 
+export harfnim.HintOutcome
+
 type
   Blob* = string
   Face* = harfnim.SfntFont
@@ -112,38 +114,81 @@ proc glyphExtents*(font: Font, glyph: Codepoint): GlyphExtents =
     xBearing: e.xBearing, yBearing: e.yBearing, width: e.width, height: e.height
   )
 
-func outlinePoint(point: harfnim.DrawPoint): OutlinePoint =
-  OutlinePoint(x: float32(point.x), y: float32(point.y))
+func outlineCommand(op: harfnim.DrawOp, scale: float32): OutlineCommand =
+  template point(p: harfnim.DrawPoint): OutlinePoint =
+    OutlinePoint(x: float32(p.x) * scale, y: float32(p.y) * scale)
+
+  case op.kind
+  of harfnim.DrawOpKind.moveTo:
+    OutlineCommand(kind: OutlineCommandKind.moveTo, to: point(op.to))
+  of harfnim.DrawOpKind.lineTo:
+    OutlineCommand(kind: OutlineCommandKind.lineTo, to: point(op.to))
+  of harfnim.DrawOpKind.quadraticTo:
+    OutlineCommand(
+      kind: OutlineCommandKind.quadraticTo, to: point(op.qTo), control1: point(op.qCtrl)
+    )
+  of harfnim.DrawOpKind.cubicTo:
+    OutlineCommand(
+      kind: OutlineCommandKind.cubicTo,
+      to: point(op.cTo),
+      control1: point(op.c1),
+      control2: point(op.c2),
+    )
+  of harfnim.DrawOpKind.closePath:
+    OutlineCommand(kind: OutlineCommandKind.closePath)
 
 proc glyphOutline*(font: Font, glyph: Codepoint): seq[OutlineCommand] =
   var commands: seq[OutlineCommand]
   proc collect(op: harfnim.DrawOp) =
-    case op.kind
-    of harfnim.DrawOpKind.moveTo, harfnim.DrawOpKind.lineTo:
-      let kind =
-        if op.kind == harfnim.DrawOpKind.moveTo:
-          OutlineCommandKind.moveTo
-        else:
-          OutlineCommandKind.lineTo
-      commands.add OutlineCommand(kind: kind, to: outlinePoint(op.to))
-    of harfnim.DrawOpKind.quadraticTo:
-      commands.add OutlineCommand(
-        kind: OutlineCommandKind.quadraticTo,
-        to: outlinePoint(op.qTo),
-        control1: outlinePoint(op.qCtrl),
-      )
-    of harfnim.DrawOpKind.cubicTo:
-      commands.add OutlineCommand(
-        kind: OutlineCommandKind.cubicTo,
-        to: outlinePoint(op.cTo),
-        control1: outlinePoint(op.c1),
-        control2: outlinePoint(op.c2),
-      )
-    of harfnim.DrawOpKind.closePath:
-      commands.add OutlineCommand(kind: OutlineCommandKind.closePath)
+    commands.add outlineCommand(op, 1.0'f32)
 
   discard harfnim.drawGlyph(font, harfnim.GlyphId(glyph), collect)
   result = move(commands)
+
+type GlyphHinting* {.pure.} = enum
+  ## Grid fitting applied by `hintedGlyphOutline`.
+  none ## Scale the outline to the pixel size without fitting it.
+  light
+    ## Fit the vertical axis only, with the font's TrueType bytecode when
+    ## it has some and HarfNim's automatic hinter otherwise. Advances and
+    ## horizontal positions stay unhinted.
+
+proc hintedGlyphOutline*(
+    font: Font,
+    glyph: Codepoint,
+    ppem: float32,
+    outcome: var HintOutcome,
+    hinting = GlyphHinting.light,
+): seq[OutlineCommand] =
+  ## Returns the glyph's device-pixel outline and reports whether it was
+  ## grid-fitted, scaled without fitting, or missing in `outcome`.
+  let engine =
+    case hinting
+    of GlyphHinting.none: harfnim.heNone
+    of GlyphHinting.light: harfnim.heAuto
+  var commands: seq[OutlineCommand]
+  proc collect(op: harfnim.DrawOp) =
+    commands.add outlineCommand(op, 1.0'f32 / 64.0'f32)
+
+  outcome = harfnim.drawHintedGlyph(
+    font,
+    harfnim.GlyphId(glyph),
+    float64(ppem),
+    collect,
+    harfnim.smoothTarget(harfnim.smLight),
+    engine,
+  )
+  result = move(commands)
+
+proc hintedGlyphOutline*(
+    font: Font, glyph: Codepoint, ppem: float32, hinting = GlyphHinting.light
+): seq[OutlineCommand] =
+  ## Returns a glyph's contours in device pixels, with Y upwards and the
+  ## glyph origin at (0, 0). Sizes or glyphs the font does not hint come
+  ## back unhinted at the same scale. The sequence is empty for a glyph
+  ## without a usable outline or a `ppem` outside (0, 2048].
+  var outcome: HintOutcome
+  hintedGlyphOutline(font, glyph, ppem, outcome, hinting)
 
 proc shapeRun*(
     font: Font, text: string, run: TextRun, options = ShapeOptions()

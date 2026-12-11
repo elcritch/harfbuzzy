@@ -174,6 +174,17 @@ and glyph outlines with Nim. It shares the paragraph API with `harfbuzzy`.
 The standard `harfbuzzy` module remains the entry point for the HarfBuzz
 bindings and subsetting.
 
+The HarfNim backend also provides `hintedGlyphOutline(font, glyph, ppem)`,
+which returns a glyph grid-fitted for a pixel size, already scaled to device
+pixels with Y upwards. The default `GlyphHinting.light` fits only the vertical
+axis, using the font's TrueType bytecode when it has some and HarfNim's
+automatic hinter otherwise, so advances stay unhinted. `GlyphHinting.none`
+returns the same scale without fitting.
+
+Pass a `var HintOutcome` as the fourth argument to read the draw result.
+`hoInterpreter` and `hoAutohint` report grid fitting. `hoUnhinted` reports
+scaling without fitting, and `hoMissing` reports an empty outline.
+
 Install dependencies with Atlas:
 
 ```sh
