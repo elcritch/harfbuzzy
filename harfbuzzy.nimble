@@ -17,7 +17,7 @@ feature "pixie":
   requires "vmath"
 
 feature "harfnim":
-  requires "gh:nimbase/harfnim#feat/full-glyph-hinting"
+  requires "gh:nimbase/harfnim >= 0.3.5"
 
 feature "harfnimBidi":
   requires "gh:nimbase/harfnim >= 0.2.1"
