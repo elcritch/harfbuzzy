@@ -181,6 +181,10 @@ axis, using the font's TrueType bytecode when it has some and HarfNim's
 automatic hinter otherwise, so advances stay unhinted. `GlyphHinting.none`
 returns the same scale without fitting.
 
+Pass a `var HintOutcome` as the fourth argument to read the draw result.
+`hoInterpreter` and `hoAutohint` report grid fitting. `hoUnhinted` reports
+scaling without fitting, and `hoMissing` reports an empty outline.
+
 Install dependencies with Atlas:
 
 ```sh

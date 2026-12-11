@@ -51,7 +51,11 @@ when defined(feature.harfbuzzy.harfnim) or defined(feature.figdraw.textBackendHa
         let ppem = 13'f32
         let scale = ppem / face.face.upem.float32
         let raw = face.font.glyphOutline(glyph)
-        let plain = face.font.hintedGlyphOutline(glyph, ppem, GlyphHinting.none)
+        var outcome: HintOutcome
+        let plain =
+          face.font.hintedGlyphOutline(glyph, ppem, outcome, GlyphHinting.none)
+        check outcome == HintOutcome.hoUnhinted
+        check face.font.hintedGlyphOutline(glyph, ppem, GlyphHinting.none) == plain
         require plain.len == raw.len
         for i, command in plain:
           check command.kind == raw[i].kind
@@ -59,7 +63,9 @@ when defined(feature.harfbuzzy.harfnim) or defined(feature.figdraw.textBackendHa
             check abs(command.to.x - raw[i].to.x * scale) <= 1 / 64
             check abs(command.to.y - raw[i].to.y * scale) <= 1 / 64
 
-        let hinted = face.font.hintedGlyphOutline(glyph, ppem)
+        let hinted = face.font.hintedGlyphOutline(glyph, ppem, outcome)
+        check outcome == HintOutcome.hoAutohint
+        check face.font.hintedGlyphOutline(glyph, ppem) == hinted
         require hinted.len > 0
         check hinted[^1].kind == OutlineCommandKind.closePath
         var xMin, hintedXMin = Inf.float32
@@ -76,6 +82,8 @@ when defined(feature.harfbuzzy.harfnim) or defined(feature.figdraw.textBackendHa
           0
         check face.font.hintedGlyphOutline(glyph, 0).len == 0
         check face.font.hintedGlyphOutline(glyph, 4096).len == 0
+        check face.font.hintedGlyphOutline(uint32.high, ppem, outcome).len == 0
+        check outcome == HintOutcome.hoMissing
 
     test "changes advance-independent outline bounds at a variable location":
       var face = typefaceFromFile(fixtures / "variable.ttf")
