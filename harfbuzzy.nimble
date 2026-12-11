@@ -1,4 +1,4 @@
-version       = "0.8.3"
+version       = "0.8.4"
 author        = "elcritch"
 description   = "Nim bindings and wrappers for HarfBuzz."
 license       = "MIT"
