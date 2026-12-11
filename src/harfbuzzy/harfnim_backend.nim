@@ -152,6 +152,9 @@ type GlyphHinting* {.pure.} = enum
     ## Fit the vertical axis only, with the font's TrueType bytecode when
     ## it has some and HarfNim's automatic hinter otherwise. Advances and
     ## horizontal positions stay unhinted.
+  full
+    ## Fit both axes with the font's TrueType bytecode or HarfNim's
+    ## automatic hinter. Shaping advances stay unhinted.
 
 proc hintedGlyphOutline*(
     font: Font,
@@ -162,10 +165,14 @@ proc hintedGlyphOutline*(
 ): seq[OutlineCommand] =
   ## Returns the glyph's device-pixel outline and reports whether it was
   ## grid-fitted, scaled without fitting, or missing in `outcome`.
-  let engine =
+  let (engine, mode) =
     case hinting
-    of GlyphHinting.none: harfnim.heNone
-    of GlyphHinting.light: harfnim.heAuto
+    of GlyphHinting.none:
+      (harfnim.heNone, harfnim.smLight)
+    of GlyphHinting.light:
+      (harfnim.heAuto, harfnim.smLight)
+    of GlyphHinting.full:
+      (harfnim.heAuto, harfnim.smFull)
   var commands: seq[OutlineCommand]
   proc collect(op: harfnim.DrawOp) =
     commands.add outlineCommand(op, 1.0'f32 / 64.0'f32)
@@ -175,7 +182,7 @@ proc hintedGlyphOutline*(
     harfnim.GlyphId(glyph),
     float64(ppem),
     collect,
-    harfnim.smoothTarget(harfnim.smLight),
+    harfnim.smoothTarget(mode),
     engine,
   )
   result = move(commands)

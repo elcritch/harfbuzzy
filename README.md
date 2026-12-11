@@ -177,9 +177,10 @@ bindings and subsetting.
 The HarfNim backend also provides `hintedGlyphOutline(font, glyph, ppem)`,
 which returns a glyph grid-fitted for a pixel size, already scaled to device
 pixels with Y upwards. The default `GlyphHinting.light` fits only the vertical
-axis, using the font's TrueType bytecode when it has some and HarfNim's
-automatic hinter otherwise, so advances stay unhinted. `GlyphHinting.none`
-returns the same scale without fitting.
+axis, and `GlyphHinting.full` fits both axes. Both modes use the font's
+TrueType bytecode when available and HarfNim's automatic hinter otherwise.
+Shaping advances stay unhinted. `GlyphHinting.none` returns the same scale
+without fitting.
 
 Pass a `var HintOutcome` as the fourth argument to read the draw result.
 `hoInterpreter` and `hoAutohint` report grid fitting. `hoUnhinted` reports

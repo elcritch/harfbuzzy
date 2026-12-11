@@ -1,4 +1,4 @@
-version       = "0.8.2"
+version       = "0.8.3"
 author        = "elcritch"
 description   = "Nim bindings and wrappers for HarfBuzz."
 license       = "MIT"
@@ -17,7 +17,7 @@ feature "pixie":
   requires "vmath"
 
 feature "harfnim":
-  requires "gh:nimbase/harfnim >= 0.3.2"
+  requires "gh:nimbase/harfnim >= 0.3.5"
 
 feature "harfnimBidi":
   requires "gh:nimbase/harfnim >= 0.2.1"
