@@ -85,6 +85,21 @@ when defined(feature.harfbuzzy.harfnim) or defined(feature.figdraw.textBackendHa
         check face.font.hintedGlyphOutline(uint32.high, ppem, outcome).len == 0
         check outcome == HintOutcome.hoMissing
 
+    test "full hinting fits the horizontal outline without changing advances":
+      for name in ["quadratic.ttf", "cubic.otf"]:
+        let face = typefaceFromFile(fixtures / name)
+        let glyph = face.font.nominalGlyph(uint32('A'))
+        require glyph != 0
+        let advance = face.font.horizontalAdvance(glyph)
+        let light = face.font.hintedGlyphOutline(glyph, 13)
+        var outcome: HintOutcome
+        let full = face.font.hintedGlyphOutline(glyph, 13, outcome, GlyphHinting.full)
+        require outcome == HintOutcome.hoAutohint
+        require light.len > 0 and full.len > 0
+        check full[0].to.x != light[0].to.x
+        check face.font.hintedGlyphOutline(glyph, 13, GlyphHinting.full) == full
+        check face.font.horizontalAdvance(glyph) == advance
+
     test "changes advance-independent outline bounds at a variable location":
       var face = typefaceFromFile(fixtures / "variable.ttf")
       let glyph = face.font.nominalGlyph(uint32('A'))
