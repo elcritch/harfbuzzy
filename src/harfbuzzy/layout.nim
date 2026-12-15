@@ -49,6 +49,18 @@ type
       ## Break at any cluster boundary to stay inside the box. Glyphs beside
       ## the break keep the shaping they had while joined, e.g. kerning.
 
+  TabStopAlign* = enum
+    ## How the text after a tab sits against its stop.
+    tsaLeft ## Starts at the stop.
+    tsaRight ## Ends at the stop.
+    tsaCenter ## Is centered on the stop.
+    tsaDecimal ## Puts its first `.` at the stop, or ends at the stop without one.
+
+  TabStop* = object
+    location*: float32
+      ## Distance from the paragraph's leading edge, before indents, in pixels.
+    align*: TabStopAlign
+
   ParagraphStyle* = object
     ## Paragraph layout applied from the style of a paragraph's first span.
     ## Lengths are pixels. The default value preserves unstyled layout.
@@ -67,6 +79,12 @@ type
     lineSpacing*: float32 ## Extra space after each line in the paragraph.
     spacingBefore*: float32 ## Extra space above the paragraph, except the first.
     spacingAfter*: float32 ## Extra space below the paragraph, except the last.
+    tabStops*: seq[TabStop]
+      ## Stops a tab advances to, in increasing location. Left-to-right
+      ## paragraphs only; tabs in right-to-left paragraphs keep their width.
+    tabInterval*: float32
+      ## Spacing of left stops after the last explicit stop. With no stop
+      ## ahead and no interval, a tab keeps its shaped width.
 
 func isDefault*(style: ParagraphStyle): bool =
   ## Whether `style` leaves layout identical to unstyled text.
