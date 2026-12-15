@@ -274,6 +274,77 @@ proc hyphenFor[FontKey, Hyphen](
 func lineIndent(style: ParagraphStyle, first: bool): float32 =
   if first: style.firstLineIndent else: style.headIndent
 
+func setsTabs(style: ParagraphStyle): bool {.inline.} =
+  style.tabStops.len > 0 or style.tabInterval > 0
+
+func tabAdvance*(
+    style: ParagraphStyle, position, segment, decimal: float32
+): tuple[found: bool, advance: float32] =
+  ## The advance of a tab at `position`, measured like stop locations from
+  ## the paragraph's leading edge. `segment` is the width of the text after
+  ## the tab, up to the next tab or the paragraph's end, and `decimal` the
+  ## width of that text before its first `.`, or `segment` without one.
+  ## `found` is false when no stop lies ahead.
+  var stop = TabStop(location: -1)
+  for candidate in style.tabStops:
+    if candidate.location > position:
+      stop = candidate
+      break
+  if stop.location < 0 and style.tabInterval > 0:
+    var last = 0.0'f32
+    for candidate in style.tabStops:
+      last = max(last, candidate.location)
+    let steps = floor((max(position, last) - last) / style.tabInterval) + 1
+    stop = TabStop(location: last + steps * style.tabInterval)
+  if stop.location < 0:
+    return
+  let lead =
+    case stop.align
+    of tsaLeft:
+      0.0'f32
+    of tsaRight:
+      segment
+    of tsaCenter:
+      segment / 2
+    of tsaDecimal:
+      decimal
+  (true, max(stop.location - position - lead, 0))
+
+proc isTab(arrangement: auto, index: int): bool {.inline.} =
+  let glyph = arrangement.arrangedGlyphs[index]
+  glyph.isWhitespace and glyph.source.runeEnd - glyph.source.runeStart == 1 and
+    arrangement.firstSourceRune(glyph) == Rune(0x09)
+
+proc tabSegment(
+    arrangement: auto, glyphs: Slice[int], tab: int
+): tuple[segment, decimal: float32] =
+  ## Width of the text after the tab at `tab`, up to the next tab or the end
+  ## of `glyphs`, and of the part before its first `.`.
+  var
+    width = 0.0'f32
+    decimal = -1.0'f32
+  for index in tab + 1 .. glyphs.b:
+    if arrangement.isTab(index):
+      break
+    if decimal < 0 and
+        arrangement.firstSourceRune(arrangement.arrangedGlyphs[index]) == Rune('.'):
+      decimal = width
+    width += arrangement.arrangedGlyphs[index].glyphWrapWidth()
+  (width, (if decimal < 0: width else: decimal))
+
+proc tabWidth(
+    arrangement: auto,
+    style: ParagraphStyle,
+    glyphs: Slice[int],
+    tab: int,
+    position: float32,
+    natural: float32,
+): float32 =
+  ## The width of the tab at `tab`, or `natural` when no stop lies ahead.
+  let (segment, decimal) = arrangement.tabSegment(glyphs, tab)
+  let (found, advance) = style.tabAdvance(position, segment, decimal)
+  (if found: advance else: natural)
+
 func available(ctx: LayoutContext, style: ParagraphStyle, first: bool): float32 =
   max(ctx.boxWidth - style.lineIndent(first) - style.tailIndent, 0)
 
@@ -358,7 +429,17 @@ proc greedyLines(
     wordStart = range.a ## First glyph of the word holding `index`.
     pointsWord = -1
     points: seq[HyphenPoint]
+  let tabs = paragraph.style.setsTabs and not paragraph.rightToLeft
   while index <= range.b:
+    if tabs and arrangement.isTab(index):
+      # A tab reaches its stop from wherever the line has filled to.
+      ctx.widths[index] = arrangement.tabWidth(
+        paragraph.style,
+        range,
+        index,
+        paragraph.style.lineIndent(firstLine) + lineWidth,
+        arrangement.arrangedGlyphs[index].glyphWrapWidth(),
+      )
     let width = ctx.widths[index]
     let available = ctx.available(paragraph.style, firstLine)
     if index > lineStart and gfSpace notin ctx.flags[index] and
@@ -862,10 +943,14 @@ proc reflowParagraphLines*(
     var
       extraPerSpace = 0.0'f32
       stretchable = 1 .. 0
+      tabs = false
+      indent = 0.0'f32
     if lineIndex < lines.len:
       let
         info = lines[lineIndex]
         style = paragraphs[info.paragraph].style
+      tabs = style.setsTabs and not info.rtl
+      indent = style.lineIndent(info.first)
       if info.first and lineIndex > 0:
         lineTop +=
           paragraphs[lines[lineIndex - 1].paragraph].style.spacingAfter +
@@ -895,12 +980,27 @@ proc reflowParagraphLines*(
       let
         oldGlyph = arrangement.arrangedGlyphs[glyphIndex]
         posOffset = oldGlyph.pos - oldGlyph.rect.xy
+        tab = tabs and arrangement.isTab(glyphIndex)
         stretched =
-          extraPerSpace != 0 and glyphIndex in stretchable and oldGlyph.isWhitespace and
-          oldGlyph.rect.w > 0
-        width = oldGlyph.glyphWrapWidth() + (if stretched: extraPerSpace else: 0)
+          not tab and extraPerSpace != 0 and glyphIndex in stretchable and
+          oldGlyph.isWhitespace and oldGlyph.rect.w > 0
+        width =
+          if tab:
+            # Measure only to the end of this line; the rest wrapped away.
+            arrangement.tabWidth(
+              paragraphs[lines[lineIndex].paragraph].style,
+              line,
+              glyphIndex,
+              indent + lineX,
+              oldGlyph.glyphWrapWidth(),
+            )
+          else:
+            oldGlyph.glyphWrapWidth() + (if stretched: extraPerSpace else: 0)
         newRect = rect(
-          lineX, lineTop, (if stretched: width else: oldGlyph.rect.w), oldGlyph.rect.h
+          lineX,
+          lineTop,
+          (if stretched or tab: width else: oldGlyph.rect.w),
+          oldGlyph.rect.h,
         )
         newPos = newRect.xy + posOffset
       arrangement.arrangedGlyphs[glyphIndex].rect = newRect

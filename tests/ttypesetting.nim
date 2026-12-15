@@ -48,6 +48,54 @@ suite "standalone HarfBuzzy layout":
       check source.runeStart == text[0 ..< source.byteStart].runeLen
       check source.runeEnd == text[0 ..< source.byteEnd].runeLen
 
+  test "tabs advance to left, right, centered and decimal stops":
+    # The fixture advances 14 pixels per glyph at 20 pixels per em.
+    let style = ParagraphStyle(
+      tabStops: @[
+        TabStop(location: 50),
+        TabStop(location: 120, align: tsaRight),
+        TabStop(location: 170, align: tsaCenter),
+        TabStop(location: 240, align: tsaDecimal),
+      ]
+    )
+    let laid = context.layoutText(
+      "A\tA\tAA\tAA\tA.A", 20, ParagraphLayoutOptions(width: 400, style: style)
+    )
+    let starts = block:
+      var starts: seq[float32]
+      for glyph in laid.arrangedGlyphs:
+        if not glyph.isWhitespace:
+          starts.add glyph.rect.x
+      starts
+    require starts.len == 9
+    check starts[1] == 50 # Left: the text starts at the stop.
+    check starts[3] + 14 == 120 # Right: the text ends at the stop.
+    check starts[4] + 14 == 170 # Centered: two glyphs straddle the stop.
+    check starts[7] == 240 # Decimal: the point sits at the stop.
+
+  test "tab stops are measured from the paragraph edge and repeat by interval":
+    let style = ParagraphStyle(firstLineIndent: 10, tabInterval: 40)
+    let laid = context.layoutText(
+      "AA\tA\tA", 20, ParagraphLayoutOptions(width: 400, style: style)
+    )
+    let glyphs = laid.arrangedGlyphs
+    require glyphs.len == 6
+    check glyphs[0].rect.x == 10
+    # The first tab starts at 38, so the next interval stop is 40, then 80.
+    check glyphs[3].rect.x == 40
+    check glyphs[5].rect.x == 80
+    check laid.selectionRects[2].w == 2
+
+  test "tabs count their stop width when lines wrap":
+    let
+      style = ParagraphStyle(tabStops: @[TabStop(location: 55)])
+      laid =
+        context.layoutText("A\tA", 20, ParagraphLayoutOptions(width: 60, style: style))
+    check laid.lines.len == 2
+    # Without stops, the same text fits on one line.
+    check context.layoutText("A\tA", 20, ParagraphLayoutOptions(width: 60)).lines.len ==
+      1
+
   test "rejects invalid UTF-8 and invalid font size":
     expect ValueError:
       discard context.layoutText("A\xED\xA0\x80", 16)

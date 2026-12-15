@@ -125,6 +125,22 @@ Pass a `hyphenation` callback in `ParagraphLayoutOptions` and enable
 can be loaded with `harfbuzzy/hyphenation`, which supports Liang patterns in
 TeX and LibreOffice formats. Soft hyphens are handled during wrapping.
 
+Set `style.tabStops` to move each tab to the next stop: `tsaLeft` starts the
+following text at the stop, `tsaRight` ends it there, `tsaCenter` centers it,
+and `tsaDecimal` puts its first `.` on the stop. Stop locations are measured
+from the paragraph's leading edge, before indents, and `style.tabInterval`
+adds evenly spaced left stops after the last one. Wrapping counts tabs at
+their stop widths. Tabs in right-to-left paragraphs keep their shaped width.
+
+```nim
+let row = context.layoutText("Item\t$4.50\t12", 16,
+  ParagraphLayoutOptions(width: 320, style: ParagraphStyle(tabStops: @[
+    TabStop(location: 160, align: tsaDecimal),
+    TabStop(location: 280, align: tsaRight),
+  ])),
+)
+```
+
 ### Pixie layout
 
 Enable the `pixie` feature with `atlas install --features:pixie` or depend on
